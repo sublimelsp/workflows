@@ -174,3 +174,15 @@ To uninstall: `uv tool uninstall workflows`
 | Flag | Default | Description |
 |---|---|---|
 | `--config` | `settings-processor.json` | Path to the configuration file (see [Configuration](#configuration)). |
+
+## Development
+
+CI lints and type-checks the script and the workflows. Run the same checks locally with:
+
+```sh
+uv run --group lint ruff check
+uv run --group lint basedpyright
+uv run --group lint actionlint
+```
+
+The tools are in the `lint` dependency group, not `dev`, so that `uv run` in the reusable workflows doesn't install them.
