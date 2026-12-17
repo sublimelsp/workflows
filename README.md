@@ -119,10 +119,17 @@ Transformer types:
 | `type` | `options` | Effect |
 |---|---|---|
 | `jq` | jq query string | Runs the query against the configuration JSON. |
-| `prepend_keys` | object | Merges the given keys in front of the configuration. |
-| `remove_keys` | list of strings | Removes the given top-level keys. |
+| `prepend_keys` | object, or list of groups | Merges the given keys in front of the configuration. |
+| `append_keys` | object, or list of groups | Merges the given keys after the configuration. |
+| `remove_keys` | list of strings | Removes the given setting keys. |
+
+The transformers must produce either a flat object of settings, keyed by setting name, or a list of groups in the array form of VS Code's `contributes.configuration`: `[{"title": "…", "properties": {…}}]`. Use groups to keep section headers in the generated settings file: each group's settings follow a `// --- <title> ---` comment, and groups are separated by a blank line. Consecutive groups with the same title are merged, and groups without settings are dropped. The schema and the comparison between tags use the settings of all groups together.
+
+For example, `"[.contributes.configuration]"` keeps the title of an upstream configuration that is a single object, and `".contributes.configuration"` keeps the groups of one that is already an array. With grouped settings, `prepend_keys` and `append_keys` take a list of groups; an object is added as one untitled group.
 
 Each `render_templates` entry has a `type` (`settings` or `schema`), a `template_path`, and an `output_path`. The Jinja2 template receives the rendered settings as the `settings` variable.
+
+Templates can use the `wrap_comments(width)` filter to wrap the `//` comments in the rendered settings, so that each comment line is at most `width` characters long, counting from `//`. Apply it before `indent`, so the indentation the template adds is not counted, for example `{{ settings | wrap_comments(100) | indent('\t\t') }}`. Lines in fenced code blocks and table rows are kept as they are, and long words such as URLs are not broken.
 
 ## Running locally
 
