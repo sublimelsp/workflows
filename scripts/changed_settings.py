@@ -21,6 +21,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import textwrap
 import zipfile
 
 
@@ -35,6 +36,17 @@ class Setting(TypedDict):
 
 
 type SettingsDict = dict[str, Setting]
+
+
+class SettingsGroup(TypedDict):
+    """A group of settings, as in the array form of VS Code's `contributes.configuration`."""
+
+    title: NotRequired[str]
+    properties: NotRequired[SettingsDict]
+
+
+type Settings = SettingsDict | list[SettingsGroup]
+"""Either a flat dict of settings or a list of titled groups of settings."""
 
 
 class LocalizationObject(TypedDict):
@@ -67,12 +79,17 @@ class TransformerPrependKeys(TypedDict):
     options: Any
 
 
+class TransformerAppendKeys(TypedDict):
+    type: Literal['append_keys']
+    options: Any
+
+
 class TransformerRemoveKeys(TypedDict):
     type: Literal['remove_keys']
     options: list[str]
 
 
-Transformer = TransformerJson | TransformerPrependKeys | TransformerRemoveKeys
+Transformer = TransformerJson | TransformerPrependKeys | TransformerAppendKeys | TransformerRemoveKeys
 
 
 class Output:
@@ -155,19 +172,67 @@ def get_parent_directory(zip_file: zipfile.ZipFile) -> str | None:
     return top_levels.pop() if len(top_levels) == 1 else None
 
 
-def process_transformers(data: SettingsDict, transformers: list[Transformer] | None = None) -> SettingsDict:
+def process_transformers(data: Settings, transformers: list[Transformer] | None = None) -> Settings:
     for transformer in transformers or []:
         if transformer['type'] == 'jq':
             options = transformer['options']
             data = jq(options, json.dumps(data))
-        elif transformer['type'] == 'prepend_keys':
+        elif transformer['type'] == 'prepend_keys' or transformer['type'] == 'append_keys':
+            prepend = transformer['type'] == 'prepend_keys'
             options = transformer['options']
-            data = {**options, **data}
+            if isinstance(data, list):
+                # An object is added as one untitled group.
+                if not isinstance(options, list):
+                    options = [{'properties': options}]
+                groups = cast('list[SettingsGroup]', options)
+                data = [*groups, *data] if prepend else [*data, *groups]
+            elif isinstance(options, list):
+                raise RuntimeError(f'`{transformer['type']}` got a list of groups, but the settings are not grouped')
+            else:
+                data = {**options, **data} if prepend else {**data, **options}
         elif transformer['type'] == 'remove_keys':
-            for key in transformer['options']:
-                if key in data:
-                    data.pop(key)
+            for properties in iter_properties(data):
+                for key in transformer['options']:
+                    properties.pop(key, None)
     return data
+
+
+def iter_properties(data: Settings) -> list[SettingsDict]:
+    if isinstance(data, list):
+        return [group['properties'] for group in data if 'properties' in group]
+    return [data]
+
+
+def flatten_settings(data: Settings) -> SettingsDict:
+    return {key: value for properties in iter_properties(data) for key, value in properties.items()}
+
+
+def merge_groups(groups: list[SettingsGroup]) -> list[SettingsGroup]:
+    """Merges consecutive groups with the same title and drops groups without settings."""
+    merged: list[SettingsGroup] = []
+    for group in groups:
+        properties = group.get('properties')
+        if not properties:
+            continue
+        if merged and merged[-1].get('title') == group.get('title'):
+            merged[-1]['properties'] = {**merged[-1].get('properties', {}), **properties}
+        else:
+            merged.append({**group, 'properties': dict(properties)})
+    return merged
+
+
+def generate_grouped_sublime_settings(data: Settings) -> str:
+    if not isinstance(data, list):
+        return generate_sublime_settings(data)
+    sections: list[str] = []
+    for group in merge_groups(data):
+        section = generate_sublime_settings(group.get('properties', {}))
+        if not section:
+            continue
+        if title := group.get('title'):
+            section = f'// --- {title} ---\n{section}'
+        sections.append(section)
+    return '\n\n'.join(sections)
 
 
 def generate_sublime_settings(settings: SettingsDict) -> str:
@@ -184,6 +249,66 @@ def generate_sublime_settings(settings: SettingsDict) -> str:
             sublime_settings.append(
                 f'"{key}": {json_serialize(value['default'], indent='\t')},')
     return '\n'.join(sublime_settings)
+
+
+def wrap_comments(text: str, width: int) -> str:
+    """
+    Jinja filter that wraps the `//` comments in `text`, so that each comment line is at most `width` characters
+    long, counting from `//`. Each run of consecutive comment lines is wrapped as one Markdown description.
+    """
+    lines: list[str] = []
+    comment: list[str] = []
+    comment_indent = ''
+
+    def flush_comment() -> None:
+        lines.extend(f'{comment_indent}// {line}'.rstrip() for line in wrap_description('\n'.join(comment), width - 3))
+        comment.clear()
+
+    for line in text.split('\n'):
+        match = re.fullmatch(r'(\s*)//(?: (.*))?', line)
+        if match and (not comment or match.group(1) == comment_indent):
+            comment_indent = match.group(1)
+            comment.append(match.group(2) or '')
+            continue
+        if comment:
+            flush_comment()
+        if match:
+            comment_indent = match.group(1)
+            comment.append(match.group(2) or '')
+        else:
+            lines.append(line)
+    if comment:
+        flush_comment()
+    return '\n'.join(lines)
+
+
+def wrap_description(description: str, width: int) -> list[str]:
+    """
+    Wraps the lines of a Markdown description to the given width.
+    Lines in fenced code blocks and table rows are kept as they are. List items get a hanging indent.
+    """
+    lines: list[str] = []
+    in_code_block = False
+    for line in description.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(('```', '~~~')):
+            in_code_block = not in_code_block
+            lines.append(line)
+            continue
+        if in_code_block or not stripped or stripped.startswith('|') or len(line) <= width:
+            lines.append(line)
+            continue
+        indent = line[:len(line) - len(line.lstrip())]
+        list_marker = re.match(r'(?:[-*+]|\d+[.)])\s+', stripped)
+        lines.extend(textwrap.wrap(
+            stripped,
+            width=width,
+            initial_indent=indent,
+            subsequent_indent=indent + ' ' * (list_marker.end() if list_marker else 0),
+            break_long_words=False,
+            break_on_hyphens=False,
+        ))
+    return lines
 
 
 def get_description(value: Setting) -> str | None:
@@ -228,10 +353,10 @@ def compare_settings(
     return (added, changed, removed)
 
 
-def jq(query: str, contents: str) -> SettingsDict:
+def jq(query: str, contents: str) -> Settings:
     try:
-        return cast('SettingsDict',
-                    json.loads(subprocess.check_output(['jq', query], input=contents, text=True, encoding='utf-8')))  # noqa: S607
+        return cast('Settings',
+                    json.loads(subprocess.check_output(['jq', query], input=contents, text=True, encoding='utf-8')))  # ruff: ignore[start-process-with-partial-path]
     except subprocess.CalledProcessError as e:
         raise RuntimeError(f'Error running jq command: {e.cmd} for input:\n{contents}') from e
 
@@ -303,10 +428,11 @@ def main() -> None:
         )
 
         transformers = config.get('transformers')
-        settings_2 = process_transformers(json.loads(configuration_2), transformers)
+        grouped_settings_2 = process_transformers(json.loads(configuration_2), transformers)
+        settings_2 = flatten_settings(grouped_settings_2)
 
         if diff:
-            settings_1 = process_transformers(json.loads(configuration_1), transformers)  # type: ignore[arg-type]
+            settings_1 = flatten_settings(process_transformers(json.loads(configuration_1), transformers))  # type: ignore[arg-type]
             added, changed, removed = compare_settings(settings_1, settings_2)
 
             if added:
@@ -328,11 +454,13 @@ def main() -> None:
             output.info('No changes')
 
         if templates := config.get('render_templates', []):
-            jinja_env = jinja2.Environment(autoescape=False, keep_trailing_newline=True)  # noqa: S701
+            jinja_env = jinja2.Environment(autoescape=False, keep_trailing_newline=True)  # ruff: ignore[jinja2-autoescape-false]
+            # Jinja infers the type of `filters` from its built-in filters, so a new filter doesn't type-check.
+            jinja_env.filters['wrap_comments'] = wrap_comments  # pyright: ignore[reportArgumentType]
             for template in templates:
                 tpl = jinja_env.from_string(Path(template['template_path']).read_text(encoding='utf-8'))
                 if template['type'] == 'settings':
-                    settings = generate_sublime_settings(settings_2)
+                    settings = generate_grouped_sublime_settings(grouped_settings_2)
                 elif template['type'] == 'schema':
                     settings = json_serialize(settings_2)
                 else:
