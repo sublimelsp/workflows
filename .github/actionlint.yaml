@@ -1,0 +1,8 @@
+paths:
+  .github/workflows/*.yaml:
+    ignore:
+      # actionlint's metadata for actions/create-github-app-token predates its `client-id` input, which replaces `app-id`.
+      - 'missing input "app-id" which is required by action "actions/create-github-app-token@v3"'
+      - 'input "client-id" is not defined in action "actions/create-github-app-token@v3"'
+      # actionlint doesn't know the `job.workflow_*` context properties yet.
+      - 'property "workflow_(repository|sha)" is not defined in object type'
