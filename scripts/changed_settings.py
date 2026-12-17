@@ -337,6 +337,30 @@ def get_description(value: Setting) -> str | None:
 #     return None
 
 
+def report_changes(settings_1: SettingsDict, settings_2: SettingsDict, diff: str) -> bool:
+    """Reports the changes in settings and in the configuration file. Returns whether any settings changed."""
+    added, changed, removed = compare_settings(settings_1, settings_2)
+    if not (added or changed or removed):
+        output.info('No changes to the settings.')
+
+    if added:
+        output.info(markdown_collapsible_section(
+            f'Added keys ({len(added.keys())})',
+            f'```json\n{json_serialize(added)}\n```\n```jsonc\n{generate_sublime_settings(added)}\n```'))
+
+    if changed:
+        output.info(markdown_collapsible_section(
+            f'Changed keys ({len(changed.keys())})',
+            f'```json\n{json_serialize(changed)}\n```\n```jsonc\n{generate_sublime_settings(changed)}\n```'))
+
+    if removed:
+        key_list = '\n'.join([f' - `{k}`' for k in removed])
+        output.info(f'Removed keys ({len(removed)}):\n{key_list}')
+
+    output.info(markdown_collapsible_section('All changes in the configuration file', f'```diff\n{diff}\n```'))
+    return bool(added or changed or removed)
+
+
 def compare_settings(
     settings_1: SettingsDict, settings_2: SettingsDict
 ) -> tuple[SettingsDict, SettingsDict, list[str]]:
@@ -383,6 +407,7 @@ def main() -> None:
         config: str
         output_schema_path: str | None
         output_settings_path: str | None
+        github_output: str | None
 
     parser = argparse.ArgumentParser(description='Checks for differences in configuration between two tags')
     parser.add_argument('tag_from', help='From tag, or to tag if tag_to is not specified.')
@@ -390,6 +415,9 @@ def main() -> None:
     parser.add_argument('--config',
                         default='settings-processor.json',
                         help='A path to file with augmentation used to transform the full schema.')
+    parser.add_argument('--github-output',
+                        help='When comparing two tags, appends `settings_changed=true` or `settings_changed=false` to '
+                             'this file, such as `$GITHUB_OUTPUT`.')
     args = parser.parse_args(namespace=CmdLineArgs())
 
     config_path = Path(args.config)
@@ -431,27 +459,16 @@ def main() -> None:
         grouped_settings_2 = process_transformers(json.loads(configuration_2), transformers)
         settings_2 = flatten_settings(grouped_settings_2)
 
+        settings_changed = False
         if diff:
             settings_1 = flatten_settings(process_transformers(json.loads(configuration_1), transformers))  # type: ignore[arg-type]
-            added, changed, removed = compare_settings(settings_1, settings_2)
-
-            if added:
-                output.info(markdown_collapsible_section(
-                    f'Added keys ({len(added.keys())})',
-                    f'```json\n{json_serialize(added)}\n```\n```jsonc\n{generate_sublime_settings(added)}\n```'))
-
-            if changed:
-                output.info(markdown_collapsible_section(
-                    f'Changed keys ({len(changed.keys())})',
-                    f'```json\n{json_serialize(changed)}\n```\n```jsonc\n{generate_sublime_settings(changed)}\n```'))
-
-            if removed:
-                key_list = '\n'.join([f' - `{k}`' for k in removed])
-                output.info(f'Removed keys (${len(key_list)}):\n{key_list}')
-
-            output.info(markdown_collapsible_section('All changes in the configuration file', f'```diff\n{diff}\n```'))
+            settings_changed = report_changes(settings_1, settings_2, diff)
         elif diff is not None:
-            output.info('No changes')
+            output.info('No changes to the settings.')
+
+        if args.github_output and tag_from is not None:
+            with Path(args.github_output).open('a', encoding='utf-8') as github_output:
+                github_output.write(f'settings_changed={str(settings_changed).lower()}\n')
 
         if templates := config.get('render_templates', []):
             jinja_env = jinja2.Environment(autoescape=False, keep_trailing_newline=True)  # ruff: ignore[jinja2-autoescape-false]

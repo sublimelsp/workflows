@@ -174,6 +174,7 @@ To uninstall: `uv tool uninstall workflows`
 | Flag | Default | Description |
 |---|---|---|
 | `--config` | `settings-processor.json` | Path to the configuration file (see [Configuration](#configuration)). |
+| `--github-output` | - | When comparing two tags, appends `settings_changed=true` or `settings_changed=false` to this file. The workflows pass `$GITHUB_OUTPUT`. |
 
 ## Development
 

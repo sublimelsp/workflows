@@ -28,7 +28,7 @@ on:
         description: Set to the tag of the new version.
         value: ${{ jobs.changed_settings.outputs.new_version }}
       settings_changed:
-        description: Set to 'true' if settings have changed between versions, 'false' if output was "No changes".
+        description: Set to 'true' if any settings were added, changed or removed between the versions.
         value: ${{ jobs.changed_settings.outputs.settings_changed }}
 
 permissions:
@@ -51,7 +51,7 @@ jobs:
     outputs:
       version_changed: ${{ steps.version-check.outputs.version_changed }}
       new_version: ${{ steps.tag-to.outputs.version }}
-      settings_changed: ${{ steps.settings-changed-check.outputs.settings_changed }}
+      settings_changed: ${{ steps.changed-settings.outputs.settings_changed }}
 
     steps:
       - name: Check for the app key
@@ -144,20 +144,11 @@ jobs:
           echo "transformed_to: ${TRANSFORMED_TO}"
 
           uv run --project ../workflow-repo ../workflow-repo/scripts/changed_settings.py \
+            --github-output "$GITHUB_OUTPUT" \
             "$TRANSFORMED_FROM" \
             "$TRANSFORMED_TO" > "$RUNNER_TEMP/changes.md"
           cat "$RUNNER_TEMP/changes.md" >> "$GITHUB_STEP_SUMMARY"
           if [ -n "$(git status --porcelain)" ]; then echo 'changed=true'; else echo 'changed=false'; fi >> "$GITHUB_OUTPUT"
-
-      - if: steps.version-check.outputs.version_changed == 'true'
-        name: Check for changes
-        id: settings-changed-check
-        run: |
-          if grep -q "No changes" "$RUNNER_TEMP/changes.md"; then
-            echo "settings_changed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "settings_changed=true" >> "$GITHUB_OUTPUT"
-          fi
 
       - name: Create or update settings PR
         id: settings-pr
@@ -205,14 +196,17 @@ jobs:
         if: env.IS_FORK == 'false' && env.PR_NUMBER != '' && steps.version-check.outputs.version_changed == 'true'
         env:
           SETTINGS_PR: ${{ steps.settings-pr.outputs.number }}
+          SETTINGS_CHANGED: ${{ steps.changed-settings.outputs.settings_changed }}
         run: |
           {
+            # The script's output says when no settings changed.
             if [ -n "$SETTINGS_PR" ]; then
               echo "Settings changes are in #$SETTINGS_PR. Review and merge it before merging this PR."
-            else
-              echo 'No changes to the settings.'
+              echo
+            elif [ "$SETTINGS_CHANGED" = 'true' ]; then
+              echo 'The settings changed. This package does not generate its settings, so update them by hand if needed.'
+              echo
             fi
-            echo
             cat "$RUNNER_TEMP/changes.md"
           } > "$RUNNER_TEMP/comment.md"
 
